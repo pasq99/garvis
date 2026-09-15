@@ -1,9 +1,7 @@
-"""Deduplicazione deterministica dei candidati 4D e split per scenario fisico."""
-
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
+from collections import defaultdict
 import glob
 import json
 import math
@@ -12,7 +10,6 @@ import random
 import shutil
 from typing import Any, Sequence
 
-from ga.fuzzy_coverage import balanced_select, solution_fuzzy_cell
 from scenario.conf import scn
 
 
@@ -24,7 +21,6 @@ TOL_H_NM = 0.1
 TOL_PATH_NM = 1.0
 TOL_HEADING_DEG = 2.0
 TOL_GEOMETRY_NM = 0.5
-ALTITUDE_TOLERANCE_FT = 1.0e-6
 EPS = 1.0e-9
 
 
@@ -59,7 +55,7 @@ def canonical_metrics(solution: dict[str, Any]) -> tuple[float | None, float | N
 
 def path_descriptor(solution: dict[str, Any], samples: int = 13) -> list[tuple[float, float]] | None:
     path = solution.get("path") or []
-    if len(path) < 2 or any(len(point) < 4 for point in path):
+    if len(path) < 2 or any(len(point) < 3 for point in path):
         return None
     cumulative = [0.0]
     try:
@@ -101,9 +97,6 @@ def geometry_distance(first_solution: dict[str, Any], second_solution: dict[str,
 
 
 def is_similar(first: dict[str, Any], second: dict[str, Any]) -> bool:
-    first_cell, second_cell = first.get("fuzzy_cell"), second.get("fuzzy_cell")
-    if first_cell and second_cell and first_cell != second_cell:
-        return False
     metrics1, metrics2 = canonical_metrics(first), canonical_metrics(second)
     if any(value is None for value in (*metrics1, *metrics2)):
         return False
@@ -123,7 +116,6 @@ def _candidate_validation_errors(
     solution: dict[str, Any], scenario_start: Sequence[float], scenario_target: Sequence[float],
 ) -> list[str]:
     errors: list[str] = []
-    initial_altitude = float(scenario_start[2])
     if any(value is None for value in canonical_metrics(solution)):
         errors.append("metriche_geometriche_mancanti")
     genome = solution.get("genome") or []
@@ -132,15 +124,11 @@ def _candidate_validation_errors(
     elif not all(_finite(value) for gene in genome for value in gene):
         errors.append("genoma_non_finito")
     path = solution.get("path") or []
-    if len(path) < 2 or any(not isinstance(point, list) or len(point) != 4 for point in path):
-        errors.append("path_non_4d")
-    elif any(
-        not all(_finite(value) for value in point)
-        or abs(float(point[2]) - initial_altitude) > ALTITUDE_TOLERANCE_FT
-        for point in path
-    ):
-        errors.append("path_non_finito_o_quota_variabile")
-    elif any(abs(float(path[0][axis]) - float(scenario_start[axis])) > EPS for axis in range(3)):
+    if len(path) < 2 or any(not isinstance(point, list) or len(point) != 3 for point in path):
+        errors.append("path_non_2d_tempo")
+    elif any(not all(_finite(value) for value in point) for point in path):
+        errors.append("path_non_finito")
+    elif any(abs(float(path[0][axis]) - float(scenario_start[axis])) > EPS for axis in range(2)):
         errors.append("partenza_diversa_da_ac0_p0")
     else:
         exit_error = math.hypot(
@@ -162,13 +150,10 @@ def _candidate_validation_errors(
         p0, p1 = segment.get("p0"), segment.get("p1")
         t0, t1 = segment.get("t0"), segment.get("t1")
         if (
-            not p0 or not p1 or len(p0) != 3 or len(p1) != 3
+            not p0 or not p1 or len(p0) != 2 or len(p1) != 2
             or not all(_finite(value) for value in (*p0, *p1, t0, t1))
         ):
-            errors.append("segmento_non_4d")
-            break
-        if abs(float(p0[2]) - initial_altitude) > ALTITUDE_TOLERANCE_FT or abs(float(p1[2]) - initial_altitude) > ALTITUDE_TOLERANCE_FT:
-            errors.append("quota_segmento_variabile")
+            errors.append("segmento_non_2d_tempo")
             break
         if float(t1) <= float(t0):
             errors.append("tempo_segmento_non_monotono")
@@ -194,8 +179,12 @@ def _candidate_validation_errors(
 def quality_key(solution: dict[str, Any]) -> tuple[Any, ...]:
     path_length, horizontal_error, heading_error = canonical_metrics(solution)
     genome_key = tuple(float(value) for gene in solution.get("genome", []) for value in gene[:3])
+    try:
+        pareto_rank = int(solution.get("pareto_rank", 10**9))
+    except (TypeError, ValueError):
+        pareto_rank = 10**9
     return (
-        int(solution.get("pareto_rank", 10**9)),
+        pareto_rank,
         path_length if path_length is not None else math.inf,
         horizontal_error if horizontal_error is not None else math.inf,
         heading_error if heading_error is not None else math.inf,
@@ -204,18 +193,22 @@ def quality_key(solution: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
-def prune_file(file_path: str, output_dir: str) -> str | None:
+def prune_file(
+    file_path: str, output_dir: str, *, population_field: str = "population",
+) -> str | None:
+    if population_field not in {"population", "generation_population"}:
+        raise ValueError("population_field deve essere population o generation_population")
     basename = os.path.basename(file_path)
     if "_pruned" in basename or "_infeasible" in basename:
         return None
     with open(file_path, encoding="utf-8") as handle:
         document = json.load(handle)
-    population = document.get("population") or []
+    population = document.get(population_field) or []
     scenario = document.get("scenario") or {}
     p0 = (scenario.get("ac0") or {}).get("p0") or []
     p_target = (scenario.get("ac0") or {}).get("p_target") or []
     if (
-        not population or len(p0) != 3 or len(p_target) != 3
+        not population or len(p0) != 2 or len(p_target) != 2
         or not all(_finite(value) for value in (*p0, *p_target))
     ):
         return None
@@ -226,7 +219,6 @@ def prune_file(file_path: str, output_dir: str) -> str | None:
         if errors:
             rejected.append({"solution_index": solution.get("solution_index"), "errors": errors})
         else:
-            solution["fuzzy_cell"] = list(solution_fuzzy_cell(solution, document))
             valid.append(solution)
     filtered: list[dict[str, Any]] = []
     for solution in sorted(valid, key=quality_key):
@@ -235,27 +227,20 @@ def prune_file(file_path: str, output_dir: str) -> str | None:
     deduplicated_size = len(filtered)
     capacity = int(scn.get("pareto_archive_size", 100))
     if len(filtered) > capacity:
-        filtered = balanced_select(
-            filtered,
-            capacity,
-            cell_key=lambda item: tuple(item["fuzzy_cell"]),
-            quality_key=quality_key,
-        )
+        filtered = filtered[:capacity]
     for new_index, solution in enumerate(filtered):
         solution["source_solution_index"] = int(solution.get("solution_index", new_index))
         solution["solution_index"] = new_index
     document["population"] = filtered
     document["status"] = "ok" if filtered else "no_valid_candidates_after_pruning"
     document["pruning"] = {
+        "source_population_field": population_field,
         "source_population_size": len(population),
         "valid_source_candidates": len(valid),
         "rejected_invalid_candidates": len(rejected),
         "duplicates_removed": len(valid) - deduplicated_size,
         "capacity_removed": deduplicated_size - len(filtered),
         "pruned_population_size": len(filtered),
-        "fuzzy_cell_counts": dict(sorted(Counter(
-            "/".join(solution["fuzzy_cell"]) for solution in filtered
-        ).items())),
         "stable_order": "pareto_rank_then_geometric_fitness_then_genome",
         "tolerances": {
             "path_length_nm": TOL_PATH_NM,
@@ -311,28 +296,8 @@ def split_by_scenario(pruned_files: Sequence[str], pruned_dir: str, test_ratio: 
         len(identifiers) - 1,
         max(1, round(len(identifiers) * test_ratio)),
     )
-    strata: dict[str, list[str]] = defaultdict(list)
-    for scenario_id in identifiers:
-        stratum = "legacy"
-        try:
-            with open(sorted(groups[scenario_id])[0], encoding="utf-8") as handle:
-                document = json.load(handle)
-            ac0 = ((document.get("scenario") or {}).get("ac0") or {})
-            stratum = str(ac0.get("coverage_stratum", "legacy"))
-        except (OSError, json.JSONDecodeError):
-            pass
-        strata[stratum].append(scenario_id)
-    # Ranking proporzionale: con quattro scenari nello stesso strato, ad
-    # esempio, il primo cade nel 25% test senza spezzare lo scenario fisico.
-    ranked: list[tuple[float, str]] = []
-    for stratum, members in sorted(strata.items()):
-        rng.shuffle(members)
-        ranked.extend(
-            ((position + 0.5) / len(members), scenario_id)
-            for position, scenario_id in enumerate(members)
-        )
-    ranked.sort(key=lambda item: (item[0], item[1]))
-    test_ids = {scenario_id for _, scenario_id in ranked[:test_count]}
+    rng.shuffle(identifiers)
+    test_ids = set(identifiers[:test_count])
     moved = 0
     for scenario_id, files in sorted(groups.items()):
         destination_dir = test_dir if scenario_id in test_ids else train_dir
@@ -355,7 +320,6 @@ def split_by_scenario(pruned_files: Sequence[str], pruned_dir: str, test_ratio: 
         "train_scenarios": len(groups) - len(test_ids),
         "test_scenarios": len(test_ids),
         "files_placed": moved,
-        "coverage_strata": len(strata),
     }
 
 
@@ -367,6 +331,10 @@ def main() -> int:
         help="Sottodirectory di data_dir in cui salvare il pruning (default: pruned)",
     )
     parser.add_argument("--prune-only", action="store_true", help="Non crea lo split train/test")
+    parser.add_argument(
+        "--population-field", choices=("population", "generation_population"), default="population",
+        help="Campo snapshot da filtrare; population conserva il flusso PPO esistente.",
+    )
     parser.add_argument("--test-ratio", type=float, default=TEST_RATIO)
     parser.add_argument("--seed", type=int, default=SEED)
     args = parser.parse_args()
@@ -387,7 +355,10 @@ def main() -> int:
     staging_dir = os.path.join(pruned_dir, ".staging")
     os.makedirs(os.path.join(pruned_dir, "train"), exist_ok=True)
     os.makedirs(os.path.join(pruned_dir, "test"), exist_ok=True)
-    outputs = [output for path in originals if (output := prune_file(path, staging_dir))]
+    outputs = [
+        output for path in originals
+        if (output := prune_file(path, staging_dir, population_field=args.population_field))
+    ]
     print(f"Creati {len(outputs)} file pruned da {len(originals)} originali.")
     output_names = {os.path.basename(path) for path in outputs}
     for original in originals:

@@ -416,7 +416,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--model", default="best_model/best_model/best_model.zip")
     parser.add_argument("--output-dir", default="fine_tuning/models")
-    parser.add_argument("--epochs", type=int, default=5)
+    parser.add_argument(
+        "--epochs", type=int, default=10,
+        help="10 epoche = circa 40 update actor con 300 record e batch 64; usa 5 per la baseline conservativa.",
+    )
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--learning-rate", type=float, default=1e-5)
     parser.add_argument("--max-grad-norm", type=float, default=0.5)

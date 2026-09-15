@@ -20,29 +20,102 @@ def ranked_indices(fitnesses: Sequence[Sequence[float]], fitness_index: int) -> 
     return sorted(range(len(values)), key=lambda index: (values[index], index))
 
 
+def _append_unique(selected: list[int], candidates: Sequence[int]) -> None:
+    for candidate in candidates:
+        if candidate not in selected:
+            selected.append(candidate)
+        if len(selected) == 5:
+            return
+
+
+def _contrastive_index(
+    fitnesses: Sequence[Sequence[float]],
+    reference_index: int,
+    fitness_index: int,
+    excluded: Sequence[int],
+    min_active_gap: float,
+) -> int | None:
+    """Find a route that differs on the active fitness, not on the other two."""
+    columns = list(zip(*fitnesses))
+    lower = [min(map(float, column)) for column in columns]
+    upper = [max(map(float, column)) for column in columns]
+
+    def normalised(index: int, column: int) -> float:
+        span = upper[column] - lower[column]
+        return 0.0 if math.isclose(span, 0.0) else (float(fitnesses[index][column]) - lower[column]) / span
+
+    reference_active = normalised(reference_index, fitness_index)
+    scored: list[tuple[float, float, int]] = []
+    fallback: list[tuple[float, float, int]] = []
+    for candidate in range(len(fitnesses)):
+        if candidate in excluded:
+            continue
+        active_gap = abs(normalised(candidate, fitness_index) - reference_active)
+        other_distance = sum(
+            (normalised(candidate, column) - normalised(reference_index, column)) ** 2
+            for column in range(len(fitnesses[candidate])) if column != fitness_index
+        )
+        fallback.append((-active_gap, other_distance, candidate))
+        if active_gap >= min_active_gap:
+            scored.append((other_distance, -active_gap, candidate))
+    if scored:
+        return min(scored)[2]
+    return min(fallback)[2] if fallback else None
+
+
 def alternative_indices(
-    fitnesses: Sequence[Sequence[float]], ppo_index: int, fitness_index: int
+    fitnesses: Sequence[Sequence[float]],
+    ppo_index: int,
+    fitness_index: int,
+    *,
+    strategy: str = "quantiles",
+    contrast_reference_idx: int | None = None,
+    min_active_gap: float = 0.25,
 ) -> list[int]:
+    """Return PPO plus best/median/worst and one active-fitness contrast."""
     if len(fitnesses) < 5:
         raise ValueError("Servono almeno 5 rotte per PPO + 4 alternative")
     if not 0 <= ppo_index < len(fitnesses):
         raise IndexError("Indice PPO fuori dal fronte")
+    if strategy not in {"quantiles", "contrastive"}:
+        raise ValueError("Strategia candidati sconosciuta")
+    if not 0.0 <= min_active_gap <= 1.0:
+        raise ValueError("min_active_gap deve essere in [0, 1]")
     order = ranked_indices(fitnesses, fitness_index)
     last = len(order) - 1
-    target_ranks = (0, last // 2, last, last // 4, (3 * last) // 4)
-    selected = [ppo_index]
-    for rank in target_ranks:
-        candidate = order[rank]
-        if candidate not in selected:
-            selected.append(candidate)
-        if len(selected) == 5:
-            return selected
-    for candidate in order:
-        if candidate not in selected:
-            selected.append(candidate)
-        if len(selected) == 5:
-            return selected
+    if strategy == "quantiles":
+        selected = [ppo_index]
+        _append_unique(selected, [
+            order[0], order[last // 2], order[last], order[last // 4], order[(3 * last) // 4],
+        ])
+    else:
+        reference = ppo_index if contrast_reference_idx is None else contrast_reference_idx
+        if not 0 <= reference < len(fitnesses):
+            raise IndexError("Indice di riferimento contrastivo fuori dal fronte")
+        selected = []
+        _append_unique(selected, [ppo_index, order[0], order[last // 2], order[last]])
+        contrast = _contrastive_index(
+            fitnesses, reference, fitness_index, selected, min_active_gap,
+        )
+        if contrast is not None:
+            _append_unique(selected, [contrast])
+    _append_unique(selected, order)
+    if len(selected) == 5:
+        return selected
     raise RuntimeError("Impossibile costruire cinque scelte uniche")
+
+
+def classify_decision(
+    selected_index: int,
+    fitnesses: Sequence[Sequence[float]],
+    ppo_index: int,
+    fitness_index: int,
+) -> str:
+    if selected_index == ppo_index:
+        return "ppo"
+    order = ranked_indices(fitnesses, fitness_index)
+    labels = {order[0]: "best", order[(len(order) - 1) // 2]: "median", order[-1]: "worst"}
+    return labels.get(selected_index, "other")
 
 
 def decision_index(
@@ -58,19 +131,6 @@ def decision_index(
     if profile not in positions:
         raise ValueError(f"Profilo decisionale sconosciuto: {profile}")
     return order[positions[profile]]
-
-
-def classify_decision(
-    selected_index: int,
-    fitnesses: Sequence[Sequence[float]],
-    ppo_index: int,
-    fitness_index: int,
-) -> str:
-    if selected_index == ppo_index:
-        return "ppo"
-    order = ranked_indices(fitnesses, fitness_index)
-    labels = {order[0]: "best", order[(len(order) - 1) // 2]: "median", order[-1]: "worst"}
-    return labels.get(selected_index, "other")
 
 
 def parse_mix(value: str) -> dict[str, float]:

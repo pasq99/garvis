@@ -27,16 +27,32 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--data", default="data/pruned/test")
     parser.add_argument("--model", default="best_model/best_model.zip")
     parser.add_argument("--output", default="hitl/datasets/initial_hitl.jsonl")
-    parser.add_argument("--samples", type=int, default=300, help="0 usa tutti i fronti eleggibili")
+    parser.add_argument("--generation", type=int, help="Usa solo i fronti di questa generazione.")
+    parser.add_argument(
+        "--samples", type=int, default=300,
+        help="Numero di fronti; 0 usa tutte le unità della modalità di campionamento.",
+    )
+    parser.add_argument(
+        "--front-sampling", choices=("unique-group", "front"), default="unique-group",
+        help="unique-group usa un solo fronte per scenario fisico; front mantiene il comportamento legacy.",
+    )
     parser.add_argument("--block-size", type=int, default=100)
     parser.add_argument("--fitness-cycle", default="f1,f2,f3")
     parser.add_argument(
         "--decision", choices=("human", "mixed", *DECISION_PROFILES), default="human",
-        help="Scelta umana, profilo fisso o mix sintetico",
+        help="Scelta umana, profilo fisso o mix sintetico.",
     )
     parser.add_argument("--mix", default="ppo=25,best=25,median=25,worst=25")
+    parser.add_argument(
+        "--candidate-strategy", choices=("contrastive", "quantiles"), default="contrastive",
+        help="contrastive isola la fitness attiva; quantiles riproduce le opzioni legacy.",
+    )
+    parser.add_argument(
+        "--contrast-min-gap", type=float, default=0.25,
+        help="Gap normalizzato minimo sulla fitness attiva per l'alternativa contrastiva.",
+    )
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--quiet", action="store_true", help="Non mostra le tabelle in modalita' automatica")
+    parser.add_argument("--quiet", action="store_true", help="Non mostra le tabelle in modalità automatica")
     return parser
 
 
@@ -64,6 +80,40 @@ def _candidate_payload(
     }
 
 
+def _select_scenario_indices(
+    scenarios: Sequence[dict[str, Any]],
+    samples: int,
+    sampling: str,
+    rng: random.Random,
+) -> tuple[list[int], int, int]:
+    """Select fronts without repeating a physical scenario in unique-group mode."""
+    if sampling not in {"unique-group", "front"}:
+        raise ValueError("Modalità di campionamento sconosciuta")
+    eligible = [index for index, scenario in enumerate(scenarios) if len(scenario["pareto_front"]) >= 5]
+    if not eligible:
+        raise ValueError("Nessun fronte con almeno 5 rotte valide")
+    if sampling == "front":
+        units = eligible.copy()
+        rng.shuffle(units)
+        count = len(units) if samples == 0 else samples
+        if count > len(units):
+            raise ValueError(f"Richiesti {count} fronti, ma solo {len(units)} sono eleggibili")
+        return units[:count], len(eligible), len({scenarios[index]["group_id"] for index in eligible})
+
+    by_group: dict[str, list[int]] = {}
+    for index in eligible:
+        by_group.setdefault(str(scenarios[index]["group_id"]), []).append(index)
+    groups = sorted(by_group)
+    rng.shuffle(groups)
+    count = len(groups) if samples == 0 else samples
+    if count > len(groups):
+        raise ValueError(
+            f"Richiesti {count} scenari fisici, ma solo {len(groups)} gruppi hanno un fronte con almeno 5 rotte. "
+            "Usa --samples 0 oppure genera più scenari."
+        )
+    return [rng.choice(by_group[group]) for group in groups[:count]], len(eligible), len(groups)
+
+
 def _decision_schedule(
     count: int,
     block_size: int,
@@ -85,43 +135,49 @@ def collect(args: argparse.Namespace) -> int:
 
     if args.samples < 0 or args.block_size <= 0:
         raise ValueError("--samples deve essere >= 0 e --block-size deve essere positivo")
+    if not 0.0 <= args.contrast_min_gap <= 1.0:
+        raise ValueError("--contrast-min-gap deve essere in [0, 1]")
     fitness_cycle = [item.strip() for item in args.fitness_cycle.split(",") if item.strip()]
     unknown = [item for item in fitness_cycle if item not in FITNESSES]
     if not fitness_cycle or unknown:
         raise ValueError(f"--fitness-cycle non valido: {args.fitness_cycle}")
     mix = parse_mix(args.mix)
-
+    scenarios = load_scenarios(args.data, args.generation)
+    selected_scenarios, eligible_fronts, eligible_groups = _select_scenario_indices(
+        scenarios, args.samples, args.front_sampling, random.Random(args.seed),
+    )
+    count = len(selected_scenarios)
+    decision_modes = _decision_schedule(
+        count, args.block_size, args.decision, mix, random.Random(args.seed + 1),
+    )
     model = MaskablePPO.load(args.model, device="cpu")
     capacity = int(model.action_space.n)
-    scenarios = load_scenarios(args.data)
-    eligible = [index for index, scenario in enumerate(scenarios) if len(scenario["pareto_front"]) >= 5]
-    scenario_rng = random.Random(args.seed)
-    scenario_rng.shuffle(eligible)
-    count = len(eligible) if args.samples == 0 else args.samples
-    if count > len(eligible):
-        raise ValueError(f"Richiesti {count} fronti, ma solo {len(eligible)} hanno almeno 5 rotte")
-    selected_scenarios = eligible[:count]
-    decision_modes = _decision_schedule(
-        count, args.block_size, args.decision, mix, random.Random(args.seed + 1)
-    )
     option_rng = random.Random(args.seed + 2)
     session_id = str(uuid.uuid4())
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "session_id": session_id,
         "created_at": utc_now(),
         "data": os.path.abspath(args.data),
+        "generation": args.generation,
         "model": os.path.abspath(args.model),
         "samples": count,
+        "front_sampling": args.front_sampling,
+        "eligible_fronts": eligible_fronts,
+        "eligible_physical_groups": eligible_groups,
+        "selected_physical_groups": len({scenarios[index]["group_id"] for index in selected_scenarios}),
         "block_size": args.block_size,
         "fitness_cycle": fitness_cycle,
         "fitness_direction": "minimize",
+        "candidate_strategy": args.candidate_strategy,
+        "contrast_min_active_gap": args.contrast_min_gap,
         "decision": args.decision,
         "mix": mix if args.decision == "mixed" else None,
+        "label_source": "human" if args.decision == "human" else "synthetic",
         "seed": args.seed,
         "candidate_set_size": 5,
         "correct_label_field": "correct_controller_choice.option_index",
-        "excluded_fronts_with_fewer_than_5_routes": len(scenarios) - len(eligible),
+        "excluded_fronts_with_fewer_than_5_routes": len(scenarios) - eligible_fronts,
     }
 
     interrupted = False
@@ -151,7 +207,12 @@ def collect(args: argparse.Namespace) -> int:
                 ]
                 order = ranked_indices(fitnesses, fitness_index)
                 ranks = {candidate: rank for rank, candidate in enumerate(order)}
-                shown = alternative_indices(fitnesses, ppo_idx, fitness_index)
+                shown = alternative_indices(
+                    fitnesses, ppo_idx, fitness_index,
+                    strategy=args.candidate_strategy,
+                    contrast_reference_idx=ppo_idx,
+                    min_active_gap=args.contrast_min_gap,
+                )
                 option_rng.shuffle(shown)
                 options = [
                     _candidate_payload(candidate, scenario, ranks, chr(65 + display_idx), ppo_idx)

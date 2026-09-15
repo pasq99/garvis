@@ -68,8 +68,9 @@ def _features(metrics: tuple[float, float, float], direct_distance: float) -> np
     ], dtype=np.float32)
 
 
-def load_scenarios(folder: str) -> list[dict[str, Any]]:
-    paths = sorted(glob.glob(os.path.join(folder, "*_pareto_front_*_pruned.json")))
+def load_scenarios(folder: str, generation: int | None = None) -> list[dict[str, Any]]:
+    pattern = f"*_pareto_front_{generation}_pruned.json" if generation is not None else "*_pareto_front_*_pruned.json"
+    paths = sorted(glob.glob(os.path.join(folder, pattern)))
     if not paths:
         raise ValueError(f"Nessun fronte pruned trovato in {folder}")
     scenarios = []

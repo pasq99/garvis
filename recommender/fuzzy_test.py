@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -13,13 +14,18 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-RECOMMENDER_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = RECOMMENDER_DIR.parent
-for module_path in (RECOMMENDER_DIR, PROJECT_ROOT):
-    if str(module_path) not in sys.path:
-        sys.path.insert(0, str(module_path))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-from rlfuzzy import FuzzyDecisionMaker, dist_diretta_2d
+from recommender.rlfuzzy import FuzzyDecisionMaker, dist_diretta_2d
+
+
+FUZZY_AXES = (
+    ("path_ratio", ("direct", "moderate", "long")),
+    ("horizontal_target_error_nm", ("precise", "acceptable", "limit")),
+    ("final_bearing_error_deg", ("aligned", "deviated", "poor")),
+)
 
 
 def trova_file_pruned(data_dir: str | Path) -> list[Path]:
@@ -183,6 +189,55 @@ def plot_aggregate(reports: list[dict[str, Any]], output_dir: Path) -> Path:
     return output
 
 
+def calcola_copertura_fuzzy(
+    reports: list[dict[str, Any]], fuzzy: FuzzyDecisionMaker,
+) -> dict[str, Any]:
+    """Conta le 27 celle degli antecedenti effettivamente attivate dal dataset."""
+    variables = (fuzzy.path_ratio, fuzzy.horizontal_err, fuzzy.bearing_err)
+    cells = {
+        terms: {"active_solutions": 0, "activation_sum": 0.0}
+        for terms in product(*(axis[1] for axis in FUZZY_AXES))
+    }
+    total = 0
+    for report in reports:
+        for solution in report["solutions"]:
+            values = (
+                float(np.clip(solution["path_ratio"], 1.0, 2.5)),
+                float(np.clip(solution["horizontal_target_error_nm"], 0.0, 0.10)),
+                float(np.clip(abs(solution["final_bearing_error_deg"]), 0.0, 180.0)),
+            )
+            memberships = [
+                {
+                    term: float(np.interp(value, variable.universe, variable[term].mf))
+                    for term in terms
+                }
+                for value, variable, (_, terms) in zip(values, variables, FUZZY_AXES)
+            ]
+            for terms, cell in cells.items():
+                activation = min(memberships[index][term] for index, term in enumerate(terms))
+                if activation > 0.0:
+                    cell["active_solutions"] += 1
+                    cell["activation_sum"] += activation
+            total += 1
+    details = [
+        {
+            "cell": dict(zip((axis[0] for axis in FUZZY_AXES), terms)),
+            "active_solutions": cell["active_solutions"],
+            "activation_sum": cell["activation_sum"],
+        }
+        for terms, cell in cells.items()
+    ]
+    covered = sum(item["active_solutions"] > 0 for item in details)
+    return {
+        "cells_total": len(details),
+        "cells_covered": covered,
+        "coverage_percent": 100.0 * covered / len(details),
+        "solutions": total,
+        "criterion": "minimo delle tre membership antecedenti > 0",
+        "cells": details,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data_dir", nargs="?", default="data/pruned")
@@ -222,10 +277,18 @@ def main() -> int:
     aggregate_path = plot_aggregate(reports, output_dir)
     report_path = output_dir / "fuzzy_scores.json"
     report_path.write_text(json.dumps(reports, indent=2), encoding="utf-8")
+    coverage = calcola_copertura_fuzzy(reports, fuzzy)
+    coverage_path = output_dir / "fuzzy_coverage.json"
+    coverage_path.write_text(json.dumps(coverage, indent=2), encoding="utf-8")
     total_solutions = sum(report["num_solutions"] for report in reports)
     print(f"\nValutati {len(reports)} scenari e {total_solutions} soluzioni.")
+    print(
+        f"Copertura fuzzy: {coverage['cells_covered']}/{coverage['cells_total']} celle "
+        f"({coverage['coverage_percent']:.1f}%)."
+    )
     print(f"Membership: {membership_path}")
     print(f"Riepilogo: {aggregate_path}")
+    print(f"Copertura: {coverage_path}")
     print(f"Voti completi: {report_path}")
     return 0
 
