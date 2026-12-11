@@ -16,7 +16,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from interpretability.fuzzy_common import FEATURE_NAMES, TERM_NAMES
+from distillation.fuzzy_common import FEATURE_NAMES, TERM_NAMES
 
 
 MODEL_LABELS = {

@@ -8,7 +8,7 @@ from typing import Any, Sequence
 import numpy as np
 from scipy.stats import kendalltau, spearmanr
 
-from interpretability.data import softmax
+from distillation.data import softmax
 
 
 def _arrays(

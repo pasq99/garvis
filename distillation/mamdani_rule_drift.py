@@ -9,8 +9,8 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from interpretability.mamdani_linguistic import OUTPUT_NAMES
-from interpretability.plots import _save, plt
+from distillation.mamdani_linguistic import OUTPUT_NAMES
+from distillation.plots import _save, plt
 
 
 def _load(path: str | Path) -> dict[str, Any]:
@@ -50,13 +50,13 @@ def run(ppo0_path: str | Path, ppo10_path: str | Path, output_dir: str | Path) -
     axes[0].scatter(consequence0, y, label="PPO0", marker="o", zorder=2)
     axes[0].scatter(consequence10, y, label="PPO10", marker="x", zorder=3)
     axes[0].set(
-        title="Drift dei conseguenti", xlabel="Conseguente linguistico",
-        xticks=range(len(OUTPUT_NAMES)), xticklabels=OUTPUT_NAMES,
+        title="Consequent drift", xlabel="Linguistic consequent",
+        xticks=range(len(OUTPUT_NAMES)), xticklabels=[name.replace("_", " ").title() for name in OUTPUT_NAMES],
         yticks=y, yticklabels=rows,
     )
     axes[1].scatter(weight0, y, label="PPO0", marker="o", zorder=2)
     axes[1].scatter(weight10, y, label="PPO10", marker="x", zorder=3)
-    axes[1].set(title="Drift dei pesi", xlabel="Peso della regola", xlim=(0.05, 1.05))
+    axes[1].set(title="Weight drift", xlabel="Rule weight", xlim=(0.05, 1.05))
     for axis in axes:
         axis.invert_yaxis()
         axis.grid(axis="x", alpha=0.25)

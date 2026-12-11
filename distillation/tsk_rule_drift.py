@@ -9,9 +9,9 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from interpretability.data import front_features, load_fronts
-from interpretability.plots import _save, plt
-from interpretability.tsk_quadratic_ridge import TERMS, normalized_activation, polynomial_terms
+from distillation.data import front_features, load_fronts
+from distillation.plots import _save, plt
+from distillation.tsk_quadratic_ridge import TERMS, normalized_activation, polynomial_terms
 
 
 FEATURES = ("path ratio", "horizontal error", "bearing error")
@@ -75,11 +75,13 @@ def _bar_grid(
     output: Path, filename: str, title: str,
 ) -> None:
     fig, axes = plt.subplots(9, 3, figsize=(16, 25), sharex=True)
+    feature_labels = [f"f{index} · {name}" for index, name in enumerate(FEATURES, start=1)]
+    axes[0, 0].set_xticks(range(len(FEATURES)), feature_labels)
     for axis, rule, values in zip(axes.flat, rules, effects):
         axis.set_title(f"{rule['id']} — {rule['name']}", fontsize=8)
         if values is None:
             axis.text(.5, .5, "Regola non supportata\ndai dati", ha="center", va="center")
-            axis.set_xticks([])
+            axis.tick_params(axis="x", bottom=False, labelbottom=False)
             axis.set_yticks([])
             continue
         colors = ["#2e7d32" if value > 1e-8 else "#c62828" if value < -1e-8 else "#757575"
@@ -94,8 +96,7 @@ def _bar_grid(
                 value + (0.05 * limit if value >= 0 else -0.05 * limit),
                 f"{value:+.2f}", ha="center", va="bottom" if value >= 0 else "top", fontsize=6,
             )
-        axis.set_xticks(range(3), FEATURES, fontsize=6)
-        axis.tick_params(axis="x", labelbottom=True)
+        axis.tick_params(axis="x", labelbottom=True, labelsize=6)
         axis.grid(alpha=0.2)
     fig.suptitle(title, fontsize=16, y=1.02)
     fig.supxlabel("Fitness")

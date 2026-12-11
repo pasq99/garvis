@@ -26,7 +26,7 @@ def load_report(path: Path) -> dict[str, Any]:
 
 def _style(axis: Any, title: str, ylabel: str, cycles: list[int]) -> None:
     axis.set_title(title)
-    axis.set_xlabel("Ciclo di fine-tuning")
+    axis.set_xlabel("Fine-tuning cycle")
     axis.set_ylabel(ylabel)
     axis.set_xticks(cycles)
     axis.grid(True, linestyle=":", alpha=0.5)
@@ -39,9 +39,9 @@ def plot_fuzzy_degradation(models: Sequence[dict[str, Any]], output: Path) -> No
     agreement = [float(model["agreement_with_ppo0"]) for model in models]
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
     series = (
-        (accuracy, "Accordo con il fuzzy originale", "Accuracy top-1 [%]", "tab:blue"),
-        (regret, "Distanza dal fuzzy originale", "Regret fuzzy medio", "tab:red"),
-        (agreement, "Drift decisionale dal PPO0", "Accordo top-1 con PPO0 [%]", "tab:orange"),
+        (accuracy, "Agreement with original fuzzy", "Top-1 accuracy [%]", "tab:blue"),
+        (regret, "Distance from original fuzzy", "Mean fuzzy regret", "tab:red"),
+        (agreement, "Decision drift from PPO0", "Top-1 agreement with PPO0 [%]", "tab:orange"),
     )
     for axis, (values, title, ylabel, color) in zip(axes, series):
         axis.plot(cycles, values, marker="o", linewidth=2.2, color=color)
@@ -50,7 +50,7 @@ def plot_fuzzy_degradation(models: Sequence[dict[str, Any]], output: Path) -> No
             axis.annotate(f"{value:.2f}{suffix}", (cycle, value), xytext=(0, 8),
                           textcoords="offset points", ha="center", fontsize=8)
         _style(axis, title, ylabel, cycles)
-    fig.suptitle("Degradazione del PPO rispetto al fuzzy teacher", fontsize=14)
+    fig.suptitle("PPO performance relative to the fuzzy teacher", fontsize=14)
     fig.tight_layout()
     fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
@@ -61,6 +61,11 @@ def plot_fitness_drift(
 ) -> None:
     cycles = [int(model["cycle"]) for model in models]
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
+    english_labels = {
+        "f1_path_length": "f1 — Path length",
+        "f2_horizontal_error_nm": "f2 — Horizontal target error",
+        "f3_bearing_error_deg": "f3 — Final bearing error",
+    }
     for axis, definition in zip(axes, definitions):
         key = definition["key"]
         versus_ppo0 = [float(model["fitness"][key]["mean_delta_vs_ppo0"]) for model in models]
@@ -68,10 +73,11 @@ def plot_fitness_drift(
         axis.axhline(0.0, color="black", linewidth=1, alpha=0.65)
         axis.plot(cycles, versus_ppo0, marker="o", linewidth=2.2, color="tab:purple", label="vs PPO0")
         axis.plot(cycles, versus_fuzzy, marker="s", linewidth=2.0, linestyle="--", color="tab:green", label="vs fuzzy")
-        _style(axis, definition["label"], f"Δ fitness media [{definition['unit']}]", cycles)
+        _style(axis, english_labels.get(key, definition["label"]),
+               f"Mean fitness change [{definition['unit']}]", cycles)
         axis.legend(fontsize=8)
-    fig.suptitle("Variazione delle fitness delle rotte selezionate", fontsize=14)
-    fig.text(0.5, 0.01, "Tutte le fitness sono da minimizzare: valori positivi indicano una scelta mediamente peggiore.",
+    fig.suptitle("Fitness changes of selected routes", fontsize=14)
+    fig.text(0.5, 0.01, "All objectives are minimized: positive values indicate a worse choice on average.",
              ha="center", fontsize=9)
     fig.tight_layout(rect=(0, 0.05, 1, 1))
     fig.savefig(output, dpi=300, bbox_inches="tight")

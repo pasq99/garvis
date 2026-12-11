@@ -91,17 +91,17 @@ def valuta_file(path: Path, fuzzy: FuzzyDecisionMaker, data_root: Path) -> dict[
 
 def plot_membership_functions(fuzzy: FuzzyDecisionMaker, output_dir: Path) -> Path:
     variables = (
-        (fuzzy.path_ratio, "Rapporto percorso / distanza diretta"),
-        (fuzzy.horizontal_err, "Errore orizzontale al target [NM]"),
-        (fuzzy.bearing_err, "Errore di prua finale [gradi]"),
-        (fuzzy.preference, "Preferenza fuzzy"),
+        (fuzzy.path_ratio, "Path length / direct distance"),
+        (fuzzy.horizontal_err, "Horizontal target error [NM]"),
+        (fuzzy.bearing_err, "Final bearing error [°]"),
+        (fuzzy.preference, "Fuzzy preference"),
     )
     fig, axes = plt.subplots(2, 2, figsize=(13, 9))
     for axis, (variable, title) in zip(axes.flat, variables):
         for name, term in variable.terms.items():
-            axis.plot(variable.universe, term.mf, label=name, linewidth=2)
+            axis.plot(variable.universe, term.mf, label=name.replace("_", " "), linewidth=2)
         axis.set_title(title)
-        axis.set_ylabel("Grado di appartenenza")
+        axis.set_ylabel("Membership degree")
         axis.set_ylim(-0.02, 1.02)
         axis.grid(alpha=0.25)
         axis.legend()
@@ -125,38 +125,38 @@ def plot_scenario(report: dict[str, Any], output_dir: Path) -> Path:
     fig, axes = plt.subplots(2, 2, figsize=(14, 9))
     axes[0, 0].bar(indices, preferences, color="tab:blue", alpha=0.8)
     axes[0, 0].bar(indices[best_position], preferences[best_position], color="tab:green")
-    axes[0, 0].set(title="Voto fuzzy per soluzione", xlabel="Indice soluzione", ylabel="Preferenza [0-100]")
+    axes[0, 0].set(title="Fuzzy score per solution", xlabel="Solution index", ylabel="Preference [0-100]")
     axes[0, 0].set_ylim(0, 100)
 
     scatter = axes[0, 1].scatter(ratios, horizontal, c=preferences, cmap="viridis", vmin=0, vmax=100, s=65)
     axes[0, 1].scatter(ratios[best_position], horizontal[best_position], marker="*", s=240,
                        facecolors="none", edgecolors="red", linewidths=1.8)
-    axes[0, 1].set(title="Percorso ed errore al target", xlabel="Path ratio", ylabel="Errore target [NM]")
-    fig.colorbar(scatter, ax=axes[0, 1], label="Preferenza fuzzy")
+    axes[0, 1].set(title="Path ratio and target error", xlabel="Path ratio", ylabel="Target error [NM]")
+    fig.colorbar(scatter, ax=axes[0, 1], label="Fuzzy preference")
 
     axes[1, 0].scatter(bearing, preferences, color="tab:orange", s=55)
     for index, x_value, y_value in zip(indices, bearing, preferences):
         axes[1, 0].annotate(str(index), (x_value, y_value), xytext=(3, 3), textcoords="offset points", fontsize=8)
-    axes[1, 0].set(title="Effetto dell'allineamento finale", xlabel="Errore prua [gradi]", ylabel="Preferenza")
+    axes[1, 0].set(title="Effect of final bearing alignment", xlabel="Bearing error [°]", ylabel="Preference")
 
     metric_matrix = np.column_stack((
         (ratios - 1.0) / 1.5,
-        horizontal / 0.10,
+        horizontal / 1.0,
         bearing / 180.0,
     ))
     x = np.arange(len(indices))
     width = 0.25
-    labels = ("Path ratio", "Errore target", "Errore prua")
+    labels = ("Path ratio", "Target error", "Bearing error")
     for column, label in enumerate(labels):
         axes[1, 1].bar(x + (column - 1) * width, metric_matrix[:, column], width, label=label)
-    axes[1, 1].set(title="Input fuzzy normalizzati", xlabel="Posizione nel fronte", ylabel="Valore normalizzato")
+    axes[1, 1].set(title="Normalized fuzzy inputs", xlabel="Position in front", ylabel="Normalized value")
     axes[1, 1].set_xticks(x, indices)
     axes[1, 1].legend()
 
     for axis in axes.flat:
         axis.grid(alpha=0.22)
     fig.suptitle(
-        f"{report['split']}/{report['filename']} - migliore: {report['best_solution_index']} "
+        f"{report['split']}/{report['filename']} - best: {report['best_solution_index']} "
         f"({report['best_fuzzy_preference']:.2f})"
     )
     fig.tight_layout()
@@ -175,11 +175,11 @@ def plot_aggregate(reports: list[dict[str, Any]], output_dir: Path) -> Path:
     counts = [report["num_solutions"] for report in reports]
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
     axes[0].hist(scores, bins=np.linspace(0, 100, 21), color="tab:blue", alpha=0.8)
-    axes[0].set(title="Voti di tutte le soluzioni", xlabel="Preferenza fuzzy", ylabel="Frequenza")
+    axes[0].set(title="Scores of all solutions", xlabel="Fuzzy preference", ylabel="Frequency")
     axes[1].hist(best_scores, bins=np.linspace(0, 100, 21), color="tab:green", alpha=0.8)
-    axes[1].set(title="Miglior voto per scenario", xlabel="Preferenza fuzzy", ylabel="Scenari")
+    axes[1].set(title="Best score per scenario", xlabel="Fuzzy preference", ylabel="Scenarios")
     axes[2].scatter(counts, best_scores, color="tab:purple", alpha=0.8)
-    axes[2].set(title="Dimensione fronte e miglior voto", xlabel="Numero soluzioni", ylabel="Miglior preferenza")
+    axes[2].set(title="Front size and best score", xlabel="Number of solutions", ylabel="Best preference")
     for axis in axes:
         axis.grid(alpha=0.22)
     fig.tight_layout()
@@ -203,7 +203,7 @@ def calcola_copertura_fuzzy(
         for solution in report["solutions"]:
             values = (
                 float(np.clip(solution["path_ratio"], 1.0, 2.5)),
-                float(np.clip(solution["horizontal_target_error_nm"], 0.0, 0.10)),
+                float(np.clip(solution["horizontal_target_error_nm"], 0.0, 1.0)),
                 float(np.clip(abs(solution["final_bearing_error_deg"]), 0.0, 180.0)),
             )
             memberships = [

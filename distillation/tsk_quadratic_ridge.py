@@ -10,7 +10,7 @@ from typing import Any, Sequence
 import numpy as np
 import torch
 
-from interpretability.data import (
+from distillation.data import (
     assert_disjoint_groups,
     front_features,
     load_fronts,
@@ -20,13 +20,13 @@ from interpretability.data import (
     sha256_file,
     split_train_validation,
 )
-from interpretability.fuzzy_common import (
+from distillation.fuzzy_common import (
     RULES,
     TERM_NAMES,
     fixed_points,
     rule_activations,
 )
-from interpretability.metrics import evaluate_fronts
+from distillation.metrics import evaluate_fronts
 
 
 TERMS = (

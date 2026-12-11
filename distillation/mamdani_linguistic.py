@@ -11,7 +11,7 @@ from typing import Any, Sequence
 import numpy as np
 import skfuzzy as fuzz
 
-from interpretability.data import (
+from distillation.data import (
     assert_disjoint_groups,
     front_features,
     load_fronts,
@@ -67,7 +67,7 @@ WEIGHT_GRID = np.linspace(0.1, 1.0, 10)
 def rule_firing(features: np.ndarray) -> np.ndarray:
     values = np.asarray(features, dtype=np.float64).reshape(-1, 3)
     path = 1.0 + 1.5 * values[:, 0]
-    horizontal = 0.10 * values[:, 1]
+    horizontal = 1.0 * values[:, 1]
     bearing = 180.0 * values[:, 2]
     p = {
         "direct": fuzz.trapmf(path, (1.0, 1.0, 1.03, 1.10)),
@@ -75,9 +75,9 @@ def rule_firing(features: np.ndarray) -> np.ndarray:
         "long": fuzz.trapmf(path, (1.20, 1.40, 2.50, 2.50)),
     }
     h = {
-        "precise": fuzz.trapmf(horizontal, (0.0, 0.0, 0.005, 0.020)),
-        "acceptable": fuzz.trimf(horizontal, (0.010, 0.040, 0.075)),
-        "limit": fuzz.trapmf(horizontal, (0.055, 0.085, 0.10, 0.10)),
+        "precise": fuzz.trapmf(horizontal, (0.0, 0.0, 0.05, 0.20)),
+        "acceptable": fuzz.trimf(horizontal, (0.10, 0.40, 0.75)),
+        "limit": fuzz.trapmf(horizontal, (0.55, 0.85, 1.0, 1.0)),
     }
     b = {
         "aligned": fuzz.trapmf(bearing, (0.0, 0.0, 1.0, 3.0)),

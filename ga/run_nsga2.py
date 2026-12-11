@@ -160,7 +160,7 @@ def _save_generation_snapshot(
     output_dir: str,
     exact_pareto_size: int,
 ) -> tuple[str, int]:
-    """Salva archivio feasible compatibile e popolazione corrente completa."""
+    """Salva il fronte rank-0 e la popolazione corrente completa."""
     target_tolerance = float(scn["target_error_tolerance_nm"])
     feasible = [
         item for item in archive
@@ -170,7 +170,12 @@ def _save_generation_snapshot(
         and item.fitness.values[1] <= target_tolerance + ga.EPS
     ]
     output = os.path.join(output_dir, f"{experiment}_pareto_front_{generation}.json")
-    selected = feasible[:int(scn.get("pareto_archive_size", 100))]
+    selected = [item for item in feasible if int(item.sim.get("pareto_rank", -1)) == 0]
+    if len(selected) != int(exact_pareto_size):
+        raise RuntimeError(
+            f"Fronte rank-0 incoerente: salvate {len(selected)} soluzioni, "
+            f"attese {exact_pareto_size}"
+        )
     generation_ranks: dict[int, int] = {}
     for rank, front in enumerate(tools.sortNondominated(
         generation_population, len(generation_population), first_front_only=False,
@@ -192,7 +197,7 @@ def _save_generation_snapshot(
         generation_ranks=generation_ranks,
     )
     logger.info(
-        "Scenario %s, generazione %s: archivio feasible=%s, popolazione completa=%s",
+        "Scenario %s, generazione %s: fronte rank-0=%s, popolazione completa=%s",
         experiment, generation, len(selected), len(generation_population),
     )
     return output, len(selected)

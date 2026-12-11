@@ -58,13 +58,13 @@ def _save_plot(
     fig, ax = plt.subplots(figsize=(9, 5.5))
     ax.plot(cycles, values, marker="o", linewidth=2.2, color=color)
     if baseline is not None:
-        ax.axhline(baseline, color="black", linestyle="--", alpha=0.65, label="PPO originale")
+        ax.axhline(baseline, color="black", linestyle="--", alpha=0.65, label="Original PPO")
         ax.legend()
     for cycle, value in zip(cycles, values):
         ax.annotate(f"{value:.2f}%", (cycle, value), xytext=(0, 8),
                     textcoords="offset points", ha="center", fontsize=9)
     ax.set_title(title)
-    ax.set_xlabel("Ciclo di fine-tuning")
+    ax.set_xlabel("Fine-tuning cycle")
     ax.set_ylabel(ylabel)
     ax.set_xticks(cycles)
     ax.set_ylim(max(0.0, min(values) - 3.0), min(100.5, max(values) + 3.0))
@@ -90,12 +90,12 @@ def main() -> int:
     accuracy_output = output_dir / "test_accuracy_decay.png"
     agreement_output = output_dir / "ppo_agreement_decay.png"
     _save_plot(
-        cycles, accuracies, "Decadimento dell'accuracy sul test",
+        cycles, accuracies, "Test accuracy across fine-tuning cycles",
         "Accuracy strict [%]", accuracy_output, "tab:blue", accuracies[0],
     )
     _save_plot(
-        cycles, agreements, "Accordo decisionale con il PPO originale",
-        "Accordo top-1 [%]", agreement_output, "tab:orange", 100.0,
+        cycles, agreements, "Decision agreement with original PPO",
+        "Top-1 agreement [%]", agreement_output, "tab:orange", 100.0,
     )
     print(f"Accuracy: {accuracy_output}")
     print(f"Accordo:  {agreement_output}")

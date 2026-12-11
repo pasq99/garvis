@@ -30,7 +30,7 @@ scn = {
     "n_generations": 250,              # Numero di generazioni evolutive
     "pareto_snapshot_generations": [50, 100, 150, 200, 250],
     "n_segments": 2,                  # Un gene in piu' consente famiglie di percorsi realmente differenti
-    "target_error_tolerance_nm": 0.1, # Errore orizzontale massimo per raggiungere il target
+    "target_error_tolerance_nm": 1.0, # Errore orizzontale massimo per raggiungere il target
     "pareto_archive_size": 100,       # Capacita' dell'archivio Pareto canonico
     # La sola crowding distance di NSGA-II separa le fitness, non le traiettorie:
     # con obiettivi quasi uguali puo' quindi conservare molte copie geometriche.

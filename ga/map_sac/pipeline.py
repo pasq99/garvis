@@ -166,7 +166,7 @@ def preference_samples(count: int, seed: int) -> list[tuple[float, float, float]
         indices = np.linspace(0, len(anchors) - 1, count, dtype=int)
         return [tuple(anchors[index]) for index in indices]
     rng = np.random.default_rng(seed)
-    interior = rng.dirichlet(np.ones(PREFERENCE_DIM), size=count - len(anchors))
+    interior = rng.dirichlet(np.full(PREFERENCE_DIM, 0.2), size=count - len(anchors))
     values = np.concatenate((anchors, interior))
     rng.shuffle(values)
     return [tuple(float(value) for value in row) for row in values]
@@ -220,6 +220,35 @@ def decode_action(action: Sequence[float], scenario: dict[str, Any], n_segments:
     if not genome_is_valid(genes, scenario, n_segments):
         raise RuntimeError("decoder ha prodotto un genome non valido")
     return genes
+
+
+def _project_genome_to_target(
+    genome: Sequence[Sequence[float]], scenario: dict[str, Any], strength: float,
+) -> list[tuple[float, float, float]]:
+    genes = [list(map(float, gene)) for gene in sorted(genome, key=lambda gene: float(gene[0]))]
+    strength = _clamp(float(strength), 0.0, 1.0)
+    if not genes or strength <= 0.0:
+        return [tuple(gene) for gene in genes]
+    aircraft = scenario["ac0"]
+    simulation = ga.simula_traiettoria(
+        genes, aircraft["p0"], aircraft["prua0"], aircraft["v0"],
+        lato=scn["area_size"], p_target_scenario=aircraft["p_target"],
+    )
+    active = [index for index, gene in enumerate(genes) if gene[0] < simulation["time_of_exit"] - ga.EPS]
+    if not active:
+        return [tuple(gene) for gene in genes]
+    index = active[-1]
+    point = simulation["segments"][-1]["p0"]
+    target = aircraft["p_target"]
+    desired_heading = math.degrees(math.atan2(target[1] - point[1], target[0] - point[0]))
+    previous_heading = float(aircraft["prua0"]) + sum(genes[item][1] for item in active[:-1])
+    desired_delta = (desired_heading - previous_heading + 180.0) % 360.0 - 180.0
+    correction = (desired_delta - genes[index][1] + 180.0) % 360.0 - 180.0
+    genes[index][1] = _clamp(
+        genes[index][1] + strength * correction,
+        -float(scn["max_turn_angle_deg"]), float(scn["max_turn_angle_deg"]),
+    )
+    return [tuple(gene) for gene in genes]
 
 
 def encode_genome(genome: Sequence[Sequence[float]], scenario: dict[str, Any], n_segments: int) -> np.ndarray:
@@ -578,9 +607,9 @@ def generate_population_candidates(
         started = time.perf_counter()
         action, _ = model.predict(state, deterministic=True)
         inference_seconds += time.perf_counter() - started
+        genome = decode_action(np.asarray(action, dtype=np.float64), scenario, n_segments)
         candidate = evaluate_genome(
-            decode_action(np.asarray(action, dtype=np.float64), scenario, n_segments),
-            scenario, preference,
+            _project_genome_to_target(genome, scenario, 1.0), scenario, preference,
         )
         candidates.append(candidate)
         population.append(candidate)
@@ -607,7 +636,9 @@ def generate_candidates(
     actions, _ = model.predict(batch, deterministic=True)
     actions = np.asarray(actions, dtype=np.float64).reshape(len(preferences), 3 * n_segments)
     return [
-        (decode_action(action, scenario, n_segments), preference)
+        (_project_genome_to_target(
+            decode_action(action, scenario, n_segments), scenario, 1.0,
+        ), preference)
         for action, preference in zip(actions, preferences)
     ]
 
@@ -804,7 +835,7 @@ class MapSeederEnv(gym.Env[np.ndarray, np.ndarray]):
         self.random_count = self.population_size - self.seeded_count
         self.archive_capacity = _STATE_ARCHIVE_CAPACITY
         self.action_space = spaces.Box(-1.0, 1.0, shape=(3 * self.n_segments,), dtype=np.float32)
-        self.observation_space = spaces.Box(-1.0, 1.0, shape=(STATEFUL_OBSERVATION_DIM,), dtype=np.float32)
+        self.observation_space = spaces.Box(-1.0, 1.0, shape=(OBSERVATION_DIM,), dtype=np.float32)
         self.current: HistoricalScenario | None = None
         self.preferences: list[tuple[float, float, float]] = []
         self.population: list[Candidate] = []
@@ -822,11 +853,7 @@ class MapSeederEnv(gym.Env[np.ndarray, np.ndarray]):
     def _observation(self) -> np.ndarray:
         if self.current is None:
             raise RuntimeError("reset deve precedere osservazione")
-        return population_observation(
-            self.current.scenario, self._current_preference(), self.population,
-            n_segments=self.n_segments, step_index=self.step_index,
-            seed_count=self.seeded_count, population_capacity=_STATE_POPULATION_CAPACITY,
-        )
+        return observation(self.current.scenario, self._current_preference())
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
         super().reset(seed=seed)
@@ -871,8 +898,9 @@ class MapSeederEnv(gym.Env[np.ndarray, np.ndarray]):
         if self.current is None:
             raise RuntimeError("reset deve precedere step")
         preference = self._current_preference()
+        genome = decode_action(action, self.current.scenario, self.n_segments)
         candidate = evaluate_genome(
-            decode_action(action, self.current.scenario, self.n_segments),
+            _project_genome_to_target(genome, self.current.scenario, 1.0),
             self.current.scenario, preference,
         )
         hypervolume_before = self.current_hypervolume
@@ -954,21 +982,13 @@ def build_demo_transitions(
             archive = _archive_candidates(population, archive_capacity)
             current_quality = population_quality(population, record.scenario, n_segments, archive)["quality"]
             for index, demo in enumerate(demos):
-                current = population_observation(
-                    record.scenario, demo.preference, population, n_segments=n_segments,
-                    step_index=index, seed_count=seeded_count,
-                    population_capacity=_STATE_POPULATION_CAPACITY,
-                )
+                current = observation(record.scenario, demo.preference)
                 population.append(demo.candidate)
                 archive = _archive_candidates(population, archive_capacity)
                 next_quality = population_quality(population, record.scenario, n_segments, archive)["quality"]
                 done = index + 1 >= seeded_count
                 next_preference = demos[min(index + 1, seeded_count - 1)].preference
-                following = population_observation(
-                    record.scenario, next_preference, population, n_segments=n_segments,
-                    step_index=index + 1, seed_count=seeded_count,
-                    population_capacity=_STATE_POPULATION_CAPACITY,
-                )
+                following = observation(record.scenario, next_preference)
                 negative = min(
                     unsafe,
                     key=lambda candidate: sum(
@@ -1055,7 +1075,7 @@ def _actor_bc_step(
     mean, log_std, kwargs = model.actor.get_action_dist_params(observations[indices])
     distribution = model.actor.action_dist.proba_distribution(mean, log_std, **kwargs)
     safe_logprob = distribution.log_prob(actions[indices])
-    bc_loss = -safe_logprob.mean()
+    bc_loss = th.nn.functional.mse_loss(distribution.mode(), actions[indices])
     safety_loss = bc_loss * 0.0
     weights = violation_weight(negative_distances[indices], negative_weight_clip)
     unsafe_logprob = safe_logprob.detach()
@@ -1200,8 +1220,9 @@ def _write_metadata(
                 "sac_fraction": args.sac_fraction,
                 "native_random_fraction": 1.0 - args.sac_fraction,
             },
-            "state": "scenario, preference and current Gen0 fitness/constraints",
+            "state": "scenario and preference",
             "policy": "C0 behaviour cloning of Pareto genotypes",
+            "target_projection": "final active segment projected to the scenario target",
             "demo_augmentations": args.demo_augmentations,
         },
         "selection_rule": {

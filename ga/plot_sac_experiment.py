@@ -71,30 +71,56 @@ def aggregate(run: dict[int, dict[int, dict[str, float]]], generations: tuple[in
     }
 
 
+def aggregate_json(directory: Path, generations: tuple[int, ...]) -> dict[str, list[float]]:
+    rows = {generation: {metric: [] for metric in ("f1", "f2", "f3", "feasible_count")} for generation in generations}
+    for generation in generations:
+        files = list(directory.glob(f"*_pareto_front_{generation}.json"))
+        if not files:
+            raise FileNotFoundError(f"No generation {generation} JSON files in {directory}")
+        for path in files:
+            document = json.loads(path.read_text(encoding="utf-8"))
+            front = document["population"]
+            if front:
+                for index, metric in enumerate(("f1", "f2", "f3")):
+                    rows[generation][metric].append(_mean([float(item["fitness"][index]) for item in front]))
+            rows[generation]["feasible_count"].append(
+                sum(bool(item["feasible"]) for item in document["generation_population"])
+            )
+    return {metric: [_mean(rows[generation][metric]) for generation in generations]
+            for metric in ("f1", "f2", "f3", "feasible_count")}
+
+
 def _save(figure: Any, output: Path) -> None:
     figure.tight_layout()
-    figure.savefig(output, dpi=160)
-    plt.close(figure)
+    with tempfile.NamedTemporaryFile(dir=output.parent, suffix=output.suffix, delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+    try:
+        figure.savefig(temporary_path, dpi=160)
+        temporary_path.replace(output)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+        plt.close(figure)
 
 
-def plot_evolution(summary: dict[str, dict[str, list[float]]], generations: tuple[int, ...], output: Path) -> None:
+def plot_evolution(summary: dict[str, dict[str, list[float]]], generations: tuple[int, ...], output: Path,
+                   source: str = "feasible archive") -> None:
     metrics = (
-        ("hypervolume", "Hypervolume feasible"),
-        ("f1", "f1 medio (archive feasible)"),
-        ("f2", "f2 medio (archive feasible)"),
-        ("f3", "f3 medio (archive feasible)"),
-        ("feasible_count", "Individui feasible nella popolazione"),
+        ("f1", f"Mean F1 ({source})", "Mean F1"),
+        ("f2", f"Mean F2 ({source})", "Mean F2"),
+        ("f3", f"Mean F3 ({source})", "Mean F3"),
+        ("feasible_count", "Feasible individuals in population", "Feasible individuals"),
     )
-    figure, axes = plt.subplots(1, len(metrics), figsize=(20, 4))
-    for axis, (metric, title) in zip(axes, metrics):
+    for metric, title, ylabel in metrics:
+        figure, axis = plt.subplots(figsize=(7, 4.5))
         for method in ("random", "sac"):
             axis.plot(generations, summary[method][metric], marker="o", label=LABELS[method], color=COLORS[method])
         axis.set_title(title)
-        axis.set_xlabel("Generazione")
+        axis.set_xlabel("Generation")
+        axis.set_ylabel(ylabel)
         axis.grid(alpha=0.25)
-    axes[0].set_ylabel("Media aggregata")
-    axes[-1].legend(loc="best")
-    _save(figure, output / "evolution_random_vs_sac.png")
+        axis.legend(loc="best")
+        _save(figure, output / f"evolution_{metric}_random_vs_sac.png")
+    (output / "evolution_random_vs_sac.png").unlink(missing_ok=True)
 
 
 def plot_snapshot_comparison(summary: dict[str, dict[str, list[float]]], generations: tuple[int, ...], output: Path,
@@ -151,45 +177,14 @@ def plot_gen0_populations(random_path: Path, sac_path: Path, output: Path) -> No
             feasible_label = feasible_label and not feasible
             infeasible_label = infeasible_label and feasible
         axis.plot((ac1["p0"][0], ac1["p_target"][0]), (ac1["p0"][1], ac1["p_target"][1]),
-                  "--", color="darkorange", linewidth=2, label="Intruso")
-        axis.scatter(*ac0["p0"], color="navy", s=70, label="Ingresso AC0", zorder=3)
-        axis.scatter(*ac0["p_target"], color="black", marker="X", s=80, label="Target AC0", zorder=3)
+                  "--", color="darkorange", linewidth=2, label="Intruder")
+        axis.scatter(*ac0["p0"], color="navy", s=70, label="AC0 start", zorder=3)
+        axis.scatter(*ac0["p_target"], color="black", marker="X", s=80, label="AC0 target", zorder=3)
         axis.set(title=title, xlabel="X [NM]", ylabel="Y [NM]", xlim=(0, 100), ylim=(0, 100))
         axis.set_aspect("equal", adjustable="box")
         axis.grid(alpha=0.25)
         axis.legend(fontsize=8)
     _save(figure, output / "gen0_population_random_vs_sac.png")
-
-
-def _gen0_seeder_info(run_directory: Path, scenario: int) -> tuple[int, str]:
-    path = run_directory / f"generation_metrics_exp{scenario}_pop100.csv"
-    with path.open(newline="", encoding="utf-8") as handle:
-        row = next(csv.DictReader(handle))
-    return int(row["initialization_seed"]), str(row["seeder_model_path"])
-
-
-def recreate_gen0_plot(root: Path, scenario_id: int, output: Path) -> None:
-    """Ricrea solo Gen0 con la configurazione del run, senza file intermedi persistenti."""
-    from ga.run_nsga2 import load_scenarios, run_experiment
-
-    inputs = sorted(root.glob("scenari*.csv"))
-    if not inputs:
-        return
-    scenarios = load_scenarios(str(inputs[0]))
-    scenario = scenarios[scenario_id]
-    seed, checkpoint = _gen0_seeder_info(root / "genetico_sac", scenario_id)
-    with tempfile.TemporaryDirectory(prefix="map_sac_gen0_") as temporary:
-        temporary_root = Path(temporary)
-        random_path = run_experiment(
-            scenario_id, scenario, str(temporary_root / "random"), 100, 0, seed, (0,),
-            {"mode": "random"}, seed, seed,
-        )
-        sac_path = run_experiment(
-            scenario_id, scenario, str(temporary_root / "sac"), 100, 0, seed, (0,),
-            {"mode": "map-sac", "map_model_path": checkpoint, "map_fraction": 0.6, "map_oversample_factor": 1.0},
-            seed, seed,
-        )
-        plot_gen0_populations(Path(random_path), Path(sac_path), output)
 
 
 def main() -> int:
@@ -198,11 +193,23 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--scenario", type=int, default=None)
     parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument("--requested-only", action="store_true", help="Plot mean fitness and Gen0 from saved JSON files")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers deve essere positivo")
     output = args.output or args.root / "plots"
     output.mkdir(parents=True, exist_ok=True)
+    if args.requested_only:
+        generations = GENERATIONS[1:]
+        summary = {method: aggregate_json(args.root / f"genetico_{method}", generations)
+                   for method in ("random", "sac")}
+        plot_evolution(summary, generations, output, "Pareto front")
+        plot_gen0_populations(
+            args.root / "gen0_plot_random/0_pareto_front_0.json",
+            args.root / "gen0_plot_sac/0_pareto_front_0.json", output,
+        )
+        print(f"Grafici salvati in {output}")
+        return 0
     random_run = load_run(args.root / "genetico_random", GENERATIONS, args.workers)
     sac_run = load_run(args.root / "genetico_sac", GENERATIONS, args.workers)
     scenario_id = min(random_run) if args.scenario is None else args.scenario
@@ -213,7 +220,6 @@ def main() -> int:
     plot_snapshot_comparison(summary, GENERATIONS, output, 150, 250)
     plot_snapshot_comparison(summary, GENERATIONS, output, 200, 250)
     plot_gen0_scenario(random_run, sac_run, scenario_id, output)
-    recreate_gen0_plot(args.root, scenario_id, output)
     print(f"Grafici salvati in {output}")
     return 0
 

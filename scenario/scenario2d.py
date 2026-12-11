@@ -255,13 +255,16 @@ def leggi_scenari_csv(input_file):
     return scenari
 
 
-def visualizza_scenari(input_file):
+def visualizza_scenari(input_file, scenario_id=None, output=None):
     import matplotlib.pyplot as plt
 
     colori = ("blue", "orange")
     for exp_id, aerei in leggi_scenari_csv(input_file).items():
+        if scenario_id is not None and exp_id != scenario_id:
+            continue
+
         fig, ax = plt.subplots(figsize=(9, 8))
-        tipo_scen, time_cpa = aerei[0]["tipo"], aerei[0]["t_cpa"]
+        time_cpa = aerei[0]["t_cpa"]
         for aereo in aerei:
             path = genera_traiettoria_nominale_2d(
                 *aereo["p0"], aereo["prua0"], aereo["v0"], aereo["exit_time_sec"],
@@ -272,16 +275,12 @@ def visualizza_scenari(input_file):
             ax.scatter(*aereo["p0"], color=color, s=60)
             point_cpa = min(path, key=lambda point: abs(point[2] - time_cpa))
             ax.scatter(point_cpa[0], point_cpa[1], color="red", s=40)
-        color = "red" if tipo_scen == "Collision" else "darkorange" if tipo_scen == "LoS" else "green"
-        ax.set(xlim=(0, AREA_SIZE), ylim=(0, AREA_SIZE), xlabel="Spazio X (NM)", ylabel="Spazio Y (NM)")
+        ax.set(xlim=(0, AREA_SIZE), ylim=(0, AREA_SIZE), xlabel="X position [NM]", ylabel="Y position [NM]")
         ax.set_aspect("equal", adjustable="box")
-        ax.set_title(
-            f"Scenario {exp_id} - [{tipo_scen.upper()}]\n"
-            f"CPA al sec {int(time_cpa)} | Distanza minima: {aerei[0]['dist_h']:.2f} NM",
-            color=color, fontweight="bold",
-        )
         ax.legend(loc="upper left", fontsize=9)
         ax.grid(True)
+        if output:
+            fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.show()
 
 
@@ -295,11 +294,13 @@ if __name__ == "__main__":
     gen_parser.add_argument("--types", nargs="+", choices=tuple(SEVERITY_BINS), default=["Collision", "LoS"])
     vis_parser = subparsers.add_parser("visualize")
     vis_parser.add_argument("--input", default="data/traiettorie_aerei.csv")
+    vis_parser.add_argument("--scenario", type=int)
+    vis_parser.add_argument("--output")
     args = parser.parse_args()
     if args.command == "generate":
         genera_scenari(args.num, args.output, args.seed, tuple(args.types))
     else:
         try:
-            visualizza_scenari(args.input)
+            visualizza_scenari(args.input, args.scenario, args.output)
         except FileNotFoundError:
             print(f"Errore: il file {args.input} non esiste. Esegui prima 'generate'.")

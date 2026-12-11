@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import glob
 import json
 import math
@@ -78,6 +79,46 @@ def _output_path(input_file: str, suffix: str, output_dir: str | None) -> str:
     return str(folder / f"{Path(input_file).stem}{suffix}")
 
 
+def _plot_evolution(input_file: str, output_dir: str | None, show: bool) -> str | None:
+    experiment = Path(input_file).name.split("_pareto_front_", 1)[0]
+    matches = sorted(Path(input_file).parent.glob(f"generation_metrics_exp{experiment}_pop*.csv"))
+    if not matches:
+        print(f"WARNING {input_file}: generation_metrics dello scenario {experiment} non trovato.")
+        return None
+
+    rows = []
+    with matches[0].open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            objectives = json.loads(row["archive_objectives_json"])
+            means = [sum(float(item[index]) for item in objectives) / len(objectives) if objectives else math.nan
+                     for index in range(3)]
+            rows.append((int(row["generation"]), *means, float(row["population_feasible"])))
+    if not rows:
+        return None
+
+    metrics = (
+        (1, "Mean f1 (feasible archive)"),
+        (2, "Mean f2 (feasible archive)"),
+        (3, "Mean f3 (feasible archive)"),
+        (4, "Feasible solutions in population"),
+    )
+    fig, axes = plt.subplots(1, 4, figsize=(16, 4))
+    for ax, (column, title) in zip(axes, metrics):
+        ax.plot([row[0] for row in rows], [row[column] for row in rows], color="tab:blue", linewidth=2)
+        ax.set(title=title, xlabel="Generation")
+        ax.grid(True, linestyle=":", alpha=0.45)
+    axes[0].set_ylabel("Value")
+    fig.tight_layout()
+    folder = Path(output_dir) if output_dir else Path(input_file).parent
+    folder.mkdir(parents=True, exist_ok=True)
+    output = str(folder / f"{experiment}_evolution_fitness_feasible.png")
+    fig.savefig(output, dpi=220, bbox_inches="tight")
+    if show:
+        plt.show(block=False)
+    plt.close(fig)
+    return output
+
+
 def genera_grafici_esperimento(
     filename: str,
     annotate: bool = True,
@@ -85,6 +126,7 @@ def genera_grafici_esperimento(
     max_candidates: int | None = None,
     output_dir: str | None = None,
     show: bool = False,
+    include_objective_2d: bool = False,
 ) -> list[str]:
     try:
         document = json.loads(Path(filename).read_text(encoding="utf-8"))
@@ -99,8 +141,39 @@ def genera_grafici_esperimento(
     intruder_start, intruder_target = _point(ac1.get("p0"), 2), _point(ac1.get("p_target"), 2)
     if None in (start, target, intruder_start, intruder_target):
         raise ValueError(f"{filename}: scenario senza coordinate 2D valide")
-    candidates = [item for item in population if isinstance(item, Mapping)]
-    candidates.sort(key=lambda item: int(item.get("solution_index", 0)))
+    archive_candidates = [item for item in population if isinstance(item, Mapping)]
+    archive_candidates.sort(key=lambda item: int(item.get("solution_index", 0)))
+    missing_rank = [item for item in archive_candidates if "pareto_rank" not in item]
+    if missing_rank:
+        print(
+            f"WARNING {filename}: {len(missing_rank)} soluzioni senza pareto_rank; "
+            "il fronte rank-0 non verrà ricostruito per queste soluzioni."
+        )
+    exact_pareto = []
+    for item in archive_candidates:
+        try:
+            if int(item.get("pareto_rank", -1)) == 0:
+                exact_pareto.append(item)
+        except (TypeError, ValueError):
+            print(f"WARNING {filename}: pareto_rank non valido; soluzione ignorata dal fronte rank-0.")
+
+    selection = document.get("selection")
+    expected_exact_size = selection.get("exact_pareto_size") if isinstance(selection, Mapping) else None
+    print(
+        f"{filename}: archivio={len(archive_candidates)}, rank-0={len(exact_pareto)}, "
+        f"exact_pareto_size={expected_exact_size if expected_exact_size is not None else 'n/d'}"
+    )
+    if expected_exact_size is not None:
+        try:
+            if len(exact_pareto) != int(expected_exact_size):
+                print(
+                    f"WARNING {filename}: rank-0={len(exact_pareto)} != "
+                    f"exact_pareto_size={expected_exact_size}."
+                )
+        except (TypeError, ValueError):
+            print(f"WARNING {filename}: selection.exact_pareto_size non valido.")
+
+    candidates = archive_candidates
     if solution_indices is not None:
         candidates = [item for item in candidates if int(item.get("solution_index", 0)) in solution_indices]
     if max_candidates is not None:
@@ -108,14 +181,19 @@ def genera_grafici_esperimento(
     if not candidates:
         raise ValueError(f"{filename}: nessuna soluzione candidata trovata")
     area_size = _number(scenario.get("area_size")) or 100.0
+    final_times = [path[-1][2] for solution in candidates if len(path := _path(solution)) >= 2]
+    if not final_times:
+        raise ValueError(f"{filename}: nessun percorso 2D+tempo visualizzabile")
+    time_min, time_max = min(final_times), max(final_times)
+    time_norm = matplotlib.colors.Normalize(time_min, time_max if time_max > time_min else time_min + 1.0)
 
     fig, ax = plt.subplots(figsize=(10, 8))
     ax.plot(
         [intruder_start[0], intruder_target[0]], [intruder_start[1], intruder_target[1]],
-        color="darkorange", linestyle="--", linewidth=2, label="AC1 intruso",
+        color="darkorange", linestyle="--", linewidth=2, label="AC1 intruder",
     )
-    ax.scatter(*start, color="navy", s=80, label="AC0 ingresso", zorder=4)
-    ax.scatter(*target, color="green", marker="X", s=100, label="AC0 uscita nominale", zorder=4)
+    ax.scatter(*start, color="navy", s=80, label="AC0 entry", zorder=4)
+    ax.scatter(*target, color="green", marker="X", s=100, label="AC0 nominal exit", zorder=4)
     annotate_candidates = annotate and len(candidates) <= 20
     feasible_label_used = False
     infeasible_label_used = False
@@ -127,10 +205,10 @@ def genera_grafici_esperimento(
         feasible = _is_feasible(solution)
         label = None
         if feasible and not feasible_label_used:
-            label, feasible_label_used = "Soluzioni feasible AC0", True
+            label, feasible_label_used = "Feasible AC0 paths", True
         elif not feasible and not infeasible_label_used:
-            label, infeasible_label_used = "Soluzioni non feasible AC0", True
-        color = plt.get_cmap("viridis")(position / max(len(candidates) - 1, 1)) if feasible else "red"
+            label, infeasible_label_used = "Infeasible AC0 paths", True
+        color = plt.get_cmap("viridis")(time_norm(path[-1][2])) if feasible else "red"
         ax.plot([point[0] for point in path], [point[1] for point in path], color=color,
                 linestyle="-" if feasible else "--", alpha=0.7, label=label)
         ax.scatter(path[-1][0], path[-1][1], color=color, marker="D", s=25)
@@ -144,9 +222,11 @@ def genera_grafici_esperimento(
         raise ValueError(f"{filename}: nessun percorso 2D+tempo visualizzabile")
     ax.set(xlim=(0, area_size), ylim=(0, area_size), xlabel="X [NM]", ylabel="Y [NM]")
     ax.set_aspect("equal", adjustable="box")
-    ax.set_title("Candidati AC0 nel piano XY")
+    ax.set_title("2D paths and final time")
     ax.grid(True, linestyle=":", alpha=0.45)
-    ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0), fontsize=7)
+    ax.legend(loc="upper left", fontsize=7)
+    colorbar = fig.colorbar(matplotlib.cm.ScalarMappable(norm=time_norm, cmap="viridis"), ax=ax, pad=0.02)
+    colorbar.set_label("Final time [s]")
     fig.tight_layout()
     map_path = _output_path(filename, "_candidates_xy.png", output_dir)
     fig.savefig(map_path, dpi=220, bbox_inches="tight")
@@ -154,27 +234,83 @@ def genera_grafici_esperimento(
         plt.show(block=False)
     plt.close(fig)
 
-    fig, ax = plt.subplots(figsize=(8, 6))
-    plotted = 0
-    for solution in candidates:
-        length = _metric(solution, "path_length", 0)
-        target_error = _metric(solution, "horizontal_target_error_nm", 1)
-        if length is None or target_error is None:
-            continue
-        ax.scatter(length, target_error, c="tab:blue" if _is_feasible(solution) else "red")
-        plotted += 1
     outputs = [map_path]
-    if plotted:
-        ax.set(xlabel="Lunghezza percorso [NM]", ylabel="Errore uscita [NM]")
-        ax.set_title("Obiettivi Pareto")
+    def objective_values(solution: Mapping[str, Any]) -> tuple[float, float, float] | None:
+        values = (
+            _metric(solution, "path_length", 0),
+            _metric(solution, "horizontal_target_error_nm", 1),
+            _metric(solution, "final_bearing_error_deg", 2),
+        )
+        return values if all(value is not None for value in values) else None  # type: ignore[return-value]
+
+    candidate_points = [values for solution in candidates if (values := objective_values(solution))]
+    if len(candidate_points) < len(candidates):
+        print(f"WARNING {filename}: alcune soluzioni candidate non hanno tutti gli obiettivi validi.")
+
+    if candidate_points and include_objective_2d:
+        fig, ax = plt.subplots(figsize=(8, 6))
+        ax.scatter(
+            [point[0] for point in candidate_points],
+            [point[1] for point in candidate_points],
+            color="tab:blue",
+            s=55,
+            alpha=0.9,
+            edgecolors="black",
+            linewidths=0.35,
+        )
+        ax.set(
+            xlabel="f1: Path length [NM]",
+            ylabel="f2: Exit error [NM]",
+            title="Objective space – f1-f2 projection",
+        )
         ax.grid(True, linestyle=":", alpha=0.45)
         fig.tight_layout()
-        objective_path = _output_path(filename, "_candidate_objectives.png", output_dir)
-        fig.savefig(objective_path, dpi=220, bbox_inches="tight")
+        objective_2d_path = _output_path(filename, "_candidate_objectives_2d.png", output_dir)
+        fig.savefig(objective_2d_path, dpi=220, bbox_inches="tight")
         if show:
             plt.show(block=False)
-        outputs.append(objective_path)
-    plt.close(fig)
+        plt.close(fig)
+        outputs.append(objective_2d_path)
+
+    pareto_candidates = []
+    for solution in candidates:
+        try:
+            if int(solution.get("pareto_rank", -1)) == 0:
+                pareto_candidates.append(solution)
+        except (TypeError, ValueError):
+            pass
+    pareto_points = [values for solution in pareto_candidates if (values := objective_values(solution))]
+    if pareto_points:
+        fig = plt.figure(figsize=(10, 8))
+        ax = fig.add_subplot(111, projection="3d")
+        ax.scatter(
+            [point[0] for point in pareto_points],
+            [point[1] for point in pareto_points],
+            [point[2] for point in pareto_points],
+            color="tab:blue",
+            s=60,
+            alpha=0.9,
+            edgecolors="black",
+            linewidths=0.4,
+        )
+        ax.set(
+            xlabel="f1: Path length [NM]",
+            ylabel="f2: Exit error [NM]",
+        )
+        ax.set_zlabel("f3: Final bearing error [°]", labelpad=10)
+        ax.set_title("Pareto front in objective space")
+        ax.view_init(elev=25, azim=-60)
+        ax.grid(True, linestyle=":", alpha=0.45)
+        fig.subplots_adjust(left=0.02, right=0.84, bottom=0.06, top=0.90)
+        pareto_3d_path = _output_path(filename, "_pareto_3d.png", output_dir)
+        fig.savefig(pareto_3d_path, dpi=220, bbox_inches="tight", bbox_extra_artists=[ax.zaxis.label])
+        if show:
+            plt.show(block=False)
+        plt.close(fig)
+        outputs.append(pareto_3d_path)
+    evolution_path = _plot_evolution(filename, output_dir, show)
+    if evolution_path:
+        outputs.append(evolution_path)
     return outputs
 
 

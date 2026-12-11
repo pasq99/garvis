@@ -63,7 +63,7 @@ def _features(metrics: tuple[float, float, float], direct_distance: float) -> np
     ratio = np.clip(path / direct_distance, 1.0, 2.5)
     return np.asarray([
         (ratio - 1.0) / 1.5,
-        np.clip(horizontal, 0.0, 0.10) / 0.10,
+        np.clip(horizontal, 0.0, 1.0) / 1.0,
         np.clip(abs(bearing), 0.0, 180.0) / 180.0,
     ], dtype=np.float32)
 

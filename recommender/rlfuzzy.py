@@ -69,11 +69,11 @@ class FuzzyDecisionMaker:
         self.path_ratio["moderate"] = fuzz.trimf(self.path_ratio.universe, [1.05, 1.15, 1.30])
         self.path_ratio["long"] = fuzz.trapmf(self.path_ratio.universe, [1.20, 1.40, 2.50, 2.50])
 
-        target_tolerance = 0.10
-        self.horizontal_err = ctrl.Antecedent(np.arange(0.0, target_tolerance + 0.0005, 0.0005), "horizontal_err")
-        self.horizontal_err["precise"] = fuzz.trapmf(self.horizontal_err.universe, [0.0, 0.0, 0.005, 0.020])
-        self.horizontal_err["acceptable"] = fuzz.trimf(self.horizontal_err.universe, [0.010, 0.040, 0.075])
-        self.horizontal_err["limit"] = fuzz.trapmf(self.horizontal_err.universe, [0.055, 0.085, 0.10, 0.10])
+        target_tolerance = 1.0
+        self.horizontal_err = ctrl.Antecedent(np.arange(0.0, target_tolerance + 0.005, 0.005), "horizontal_err")
+        self.horizontal_err["precise"] = fuzz.trapmf(self.horizontal_err.universe, [0.0, 0.0, 0.05, 0.20])
+        self.horizontal_err["acceptable"] = fuzz.trimf(self.horizontal_err.universe, [0.10, 0.40, 0.75])
+        self.horizontal_err["limit"] = fuzz.trapmf(self.horizontal_err.universe, [0.55, 0.85, 1.0, 1.0])
 
         self.bearing_err = ctrl.Antecedent(np.arange(0.0, 180.1, 0.1), "bearing_err")
         self.bearing_err["aligned"] = fuzz.trapmf(self.bearing_err.universe, [0.0, 0.0, 1.0, 3.0])
@@ -123,7 +123,7 @@ class FuzzyDecisionMaker:
         ratio = path_length / dist_diretta if dist_diretta and dist_diretta > 0.0 else 1.0
         simulation = ctrl.ControlSystemSimulation(self.control_system)
         simulation.input["path_ratio"] = float(np.clip(ratio, 1.0, 2.5))
-        simulation.input["horizontal_err"] = float(np.clip(horizontal_err, 0.0, 0.10))
+        simulation.input["horizontal_err"] = float(np.clip(horizontal_err, 0.0, 1.0))
         simulation.input["bearing_err"] = float(np.clip(abs(bearing_err), 0.0, 180.0))
         try:
             simulation.compute()
@@ -184,7 +184,7 @@ class FuzzyDecisionMaker:
         ratio = float(np.clip(path_length / direct_distance, 1.0, 2.5))
         return np.asarray([
             (ratio - 1.0) / 1.5,
-            np.clip(horizontal_err, 0.0, 0.10) / 0.10,
+            np.clip(horizontal_err, 0.0, 1.0) / 1.0,
             np.clip(abs(bearing_err), 0.0, 180.0) / 180.0,
         ], dtype=np.float32)
 
@@ -395,7 +395,7 @@ class MultiScenarioEnv(gym.Env):
         ratio = path / direct_distance if direct_distance and direct_distance > 0.0 else 1.0
         return np.asarray([
             (np.clip(ratio, 1.0, 2.5) - 1.0) / 1.5,
-            np.clip(solution["horizontal_target_error_nm"], 0.0, 0.10) / 0.10,
+            np.clip(solution["horizontal_target_error_nm"], 0.0, 1.0) / 1.0,
             np.clip(abs(solution["final_bearing_error_deg"]), 0.0, 180.0) / 180.0,
         ], dtype=np.float32)
 
